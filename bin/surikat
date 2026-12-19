@@ -348,6 +348,13 @@ gc() {
       break
     fi
   done
+  # Record locks left by a killed writer (they are held for milliseconds).
+  for tmp in "$DIR"/*.lock; do
+    if [ -e "$tmp" ]; then
+      find "$DIR" -maxdepth 1 -name '*.lock' -type d -mmin +1 -exec rmdir {} + 2>/dev/null
+      break
+    fi
+  done
   have_records || return 0
 
   local lines f sock pane pid state stale cache drop cw tcmd=()
@@ -592,8 +599,18 @@ back() {
   jump "$target" 0
 }
 
+# lock_record FILE: take FILE.lock, trying for ~2s.
+lock_record() {
+  local i=0
+  until mkdir "$1.lock" 2>/dev/null; do
+    i=$((i + 1))
+    [ $i -lt 40 ] || return 1
+    sleep 0.05
+  done
+}
+
 seen() {
-  local pane=$1 f tmp files
+  local pane=$1 f tmp files locked
   load_live
   # shellcheck disable=SC2016
   files=$(jq_records -r --arg p "$pane" --arg sock "$SOCKET" '
@@ -601,10 +618,18 @@ seen() {
              and ($sock == "" or (.socket // "") == $sock)) | input_filename')
   while IFS= read -r f; do
     [ -n "$f" ] || continue
+    # The record lock of surikat-hook (see there); a stale one is taken over.
+    locked=1
+    lock_record "$f" || { rmdir "$f.lock" 2>/dev/null; lock_record "$f"; } || locked=0
     tmp=$f.tmp.$$
-    jq -c '.state = "ready" | .since = (now | floor)' "$f" >"$tmp" && mv -f "$tmp" "$f"
+    # Re-checked under the lock: a hook may have moved on meanwhile.
+    if jq -ce 'select((.state // "") | IN("done", "idle"))
+               | .state = "ready" | .since = (now | floor)' "$f" >"$tmp" 2>/dev/null &&
+      mv -f "$tmp" "$f"; then
+      tmux set -p -t "$pane" @surikat ready \; set -pu -t "$pane" @surikat_cache 2>/dev/null
+    fi
     rm -f "$tmp"
-    tmux set -p -t "$pane" @surikat ready \; set -pu -t "$pane" @surikat_cache 2>/dev/null
+    [ $locked = 0 ] || rmdir "$f.lock" 2>/dev/null
   done <<EOF
 $files
 EOF

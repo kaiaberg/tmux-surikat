@@ -6,7 +6,7 @@
 #
 # Writes $STATE_DIR/<session_id>.json and sets the tmux pane option
 # @surikat=<state>. It must never break or slow down Claude: no output,
-# always exit 0, never block.
+# always exit 0, never block (at most ~2s on another writer's record lock).
 #
 # Portable: bash >= 3.2, no /proc, no GNU-only tools.
 
@@ -124,6 +124,28 @@ decide() {
       --argjson prevs '[]' "$PROG"
   fi
 }
+
+# Record lock: every read-modify-write of $file (this hook, its detached
+# retry, surikat --seen) holds the directory $file.lock, so a slower writer
+# can't put back a record that a newer event replaced. mkdir is atomic and
+# portable (macOS has no flock). Held for milliseconds, so a lock still there
+# after ~2s belongs to a writer that was killed: take it over.
+LOCKED=
+lock() { # lock TRIES: 0 once held, 1 after TRIES failed tries 50ms apart
+  local i=0
+  until mkdir "$file.lock" 2>/dev/null; do
+    i=$((i + 1))
+    [ $i -lt "$1" ] || return 1
+    sleep 0.05
+  done
+  LOCKED=$file.lock
+}
+unlock() {
+  [ -n "$LOCKED" ] && rmdir "$LOCKED" 2>/dev/null
+  LOCKED=
+}
+trap unlock EXIT
+lock 40 || { rmdir "$file.lock" 2>/dev/null; lock 1; }
 
 # A corrupt record must not wedge the session: retry without it.
 out=$(decide 1) || out=$(decide 0) || exit 0
@@ -261,15 +283,22 @@ if printf '%s' "$record" | jq -c --arg pid "$pid" --arg t "$target" --arg w "$wn
   mv -f "$tmp" "$file"
 fi
 rm -f "$tmp"
+unlock
 
 # The detached retry (see above): up to ~10s, then give up. It only patches
-# the record this call wrote (same ts and state), so a newer event wins.
+# the record this call wrote (same ts and state), so a newer event wins; the
+# lock keeps one from landing between its check and its write.
 if [ "$stale" = 1 ] && [ -n "$tp" ]; then
   (
+    trap unlock EXIT
     for i in 1 2 3 4 5 6 7 8 9 10; do
       sleep 1
       c=$(read_cache)
       if fresh "$c"; then
+        if ! lock 10; then
+          log "retry $i: sid=$sid record locked, trying again"
+          continue
+        fi
         t=$file.tmp.r$$
         # shellcheck disable=SC2016
         if [ -f "$file" ] && jq -c --argjson c "$c" --argjson ts "$ts" --arg st "$state" \
@@ -281,6 +310,7 @@ if [ "$stale" = 1 ] && [ -n "$tp" ]; then
           log "retry $i: sid=$sid record changed meanwhile, not patched"
         fi
         rm -f "$t"
+        unlock
         exit 0
       fi
     done

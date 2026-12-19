@@ -237,6 +237,56 @@ check "debug log shows the cache result" grep -q 'cache={"cache_at"' "$SURIKAT_D
 check "debug log is not a record" test ! -e "$SURIKAT_DIR/debug.json"
 rm -f "$SURIKAT_DIR/debug" "$SURIKAT_DIR/debug.log"
 
+echo "--- record lock"
+reset_state
+L=$SURIKAT_DIR/k1.json.lock
+hook prompt "$P1" "$(js k1 '{prompt: "go"}')"
+check "the hook releases the lock" test ! -e "$L"
+mkdir "$L"
+hook stop "$P1" "$(js k1 '{}')" &
+hpid=$!
+sleep 0.5
+check "the hook waits for a held lock" eq "$(field k1 state)" running
+rmdir "$L"
+wait $hpid
+check "... and writes once it's free" eq "$(field k1 state)" 'done'
+mkdir "$L"
+check "a stale lock is taken over" lt "$(ms hook prompt "$P1" "$(js k1 '{prompt: "go"}')")" 4000
+check "... the record is written" eq "$(field k1 state)" running
+check "... and the lock released" test ! -e "$L"
+# The retry (turn written after Stop) waits while the record is locked.
+jq -nc '{type: "user", timestamp: "x", message: {}}' >"$TR/lock.jsonl"
+hook stop "$P1" "$(js k1 "{transcript_path: \"$TR/lock.jsonl\"}")"
+mkdir "$L"
+asst "$(date +%s)" 700 0 >>"$TR/lock.jsonl"
+sleep 2.5
+check "the retry doesn't write while locked" eq "$(field k1 cache_at)" ""
+rmdir "$L"
+waitf k1 cache_at
+check "... and patches once it's free" test -n "$(field k1 cache_at)"
+check "... then releases the lock" test ! -e "$L"
+# --seen re-checks the state under the lock.
+hook prompt "$P1" "$(js k1 '{prompt: "go"}')"
+hook stop "$P1" "$(js k1 '{}')"
+mkdir "$L"
+"$BIN/surikat" --seen "$P1" &
+spid=$!
+sleep 0.5
+setf k1 '.state = "running"'
+rmdir "$L"
+wait $spid
+check "--seen leaves a record that moved on" eq "$(field k1 state)" running
+check "... and its pane option" eq "$(popt "$P1")" 'done'
+setf k1 '.state = "done"'
+"$BIN/surikat" --seen "$P1"
+check "--seen still marks a done record" eq "$(field k1 state)" ready
+mkdir "$L" "$SURIKAT_DIR/old.json.lock"
+touch -t 202001010000 "$SURIKAT_DIR/old.json.lock"
+"$BIN/surikat" --count >/dev/null
+check "gc removes an old lock" test ! -e "$SURIKAT_DIR/old.json.lock"
+check "gc keeps a fresh lock" test -d "$L"
+rmdir "$L"
+
 echo "--- robustness"
 reset_state
 printf '{ not json' | TMUX_PANE=$P1 "$BIN/surikat-hook" start
