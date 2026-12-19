@@ -37,12 +37,19 @@ Run this after a real install. `prefix` is your tmux prefix.
    dashboard and `prefix T`. `set -g @surikat_style emoji` (and `nerd`, with a
    Nerd Font), then reload the config: all of them switch. A color override
    such as `set -g @surikat_color_perm 'fg=red,bold'` shows everywhere.
-10. `/exit` removes the entry. After `kill-pane`, the entry is gone within
+10. Cache warmth: let a session finish a turn (✓). Its `prefix C` row shows
+    a dim `❄59m` (1 h TTL) or `❄4m` (5 m TTL). After
+    `set -g @surikat_cache_warn 60` and a status refresh, the row is yellow
+    and the status bar shows a yellow ❄ after the ✓. Once the TTL has
+    passed: a blue `❄cold` and a blue ❄. A new prompt clears the ❄.
+    `set -gu @surikat_cache_warn` afterwards. No ❄ at all: see the debug log
+    in the README.
+11. `/exit` removes the entry. After `kill-pane`, the entry is gone within
    about 5s.
-11. Re-source the tmux config twice: no errors, no duplicates.
-12. `./install.sh --uninstall`: icons, summary and bindings are gone, and
+12. Re-source the tmux config twice: no errors, no duplicates.
+13. `./install.sh --uninstall`: icons, summary and bindings are gone, and
     `~/.tmux.conf` matches its backup.
-13. TPM and plugin path, on a machine without the install.sh setup: add
+14. TPM and plugin path, on a machine without the install.sh setup: add
     `set -g @plugin 'kaiaberg/tmux-surikat'`, `prefix I`, then
     `/plugin install surikat --marketplace kaiaberg/tmux-surikat` and a new
     Claude session. Steps 2–4 work, and `/hooks` lists surikat's hooks once.
